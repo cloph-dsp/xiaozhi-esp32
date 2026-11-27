@@ -136,6 +136,9 @@ choice BOARD_TYPE
         Select the physical board hardware implementation.
         The OTA board type and firmware variant name are configured separately.
 
+    config BOARD_TYPE_SPARKLEIOT_XH_S3E_AI
+        bool "SparkleIoT XH-S3E-AI V1.0 (Xiaozhi AI voice kit)"
+
     config BOARD_TYPE_ATK_DNESP32S3
         bool "Alientek ATK-DNESP32S3 Development Board (正点原子)"
         depends on IDF_TARGET_ESP32S3

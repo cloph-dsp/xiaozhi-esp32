@@ -158,6 +158,10 @@ private:
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     int clock_ticks_ = 0;
+    // Turno aberto pela wake word: não há botão para largar, por isso fecha
+    // por silêncio (ver MAIN_EVENT_CLOCK_TICK em application.cc).
+    bool wake_word_turn_ = false;
+    int64_t last_voice_us_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 
 

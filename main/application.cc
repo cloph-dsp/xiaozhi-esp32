@@ -88,6 +88,9 @@ void Application::Initialize() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_WAKE_WORD_DETECTED);
     };
     callbacks.on_vad_change = [this](bool speaking) {
+        if (speaking) {
+            last_voice_us_ = esp_timer_get_time();
+        }
         xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
     };
     callbacks.on_playback_drained = [this]() {
@@ -299,6 +302,21 @@ void Application::Run() {
             clock_ticks_++;
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
+
+            // Turno aberto por wake word: em ManualStop não há botão para
+            // largar, por isso fecha após SILENCE_STOP_MS sem voz. Sem isto o
+            // canal ficava a ouvir para sempre e a wake word nunca re-armava.
+            if (wake_word_turn_ && GetDeviceState() == kDeviceStateListening &&
+                listening_mode_ == kListeningModeManualStop) {
+                constexpr int64_t kSilenceStopUs = 2500 * 1000;
+                if (last_voice_us_ != 0 &&
+                    esp_timer_get_time() - last_voice_us_ > kSilenceStopUs) {
+                    ESP_LOGI(TAG, "Wake word turn closed after silence");
+                    wake_word_turn_ = false;
+                    StopListening();
+                    SetDeviceState(kDeviceStateIdle);
+                }
+            }
 
             // Print debug info every 10 seconds
             if (clock_ticks_ % 10 == 0) {
@@ -882,6 +900,10 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
 void Application::HandleStartListeningEvent() {
     auto state = GetDeviceState();
 
+    // Botão: turno manual, fecha ao largar — não pelo temporizador de silêncio.
+    wake_word_turn_ = false;
+    last_voice_us_ = esp_timer_get_time();
+
     if (state == kDeviceStateNotifying) {
         StopNotification();
         state = kDeviceStateIdle;
@@ -1014,6 +1036,10 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
     }
 
     ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
+    // Turno nascido da wake word: fecha por silêncio (ver CLOCK_TICK), porque
+    // com o codec simplex não há AEC e o modo AutoStop ouviria o altifalante.
+    wake_word_turn_ = true;
+    last_voice_us_ = esp_timer_get_time();
 #if CONFIG_SEND_WAKE_WORD_DATA
     // Encode and send the wake word data to the server
     while (auto packet = audio_service_.PopWakeWordPacket()) {
@@ -1021,12 +1047,12 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
     }
     // Set the chat state to wake word detected
     protocol_->SendWakeWordDetected(wake_word);
-    SetListeningMode(GetDefaultListeningMode());
+    SetListeningMode(kListeningModeManualStop);
 #else
     // Set flag to play popup sound after state changes to listening
     // (PlaySound here would be cleared by ResetDecoder in EnableVoiceProcessing)
     play_popup_on_listening_ = true;
-    SetListeningMode(GetDefaultListeningMode());
+    SetListeningMode(kListeningModeManualStop);
 #endif
 }
 

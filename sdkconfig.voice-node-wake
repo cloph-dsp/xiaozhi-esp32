@@ -1,0 +1,12 @@
+# Variante com wake word on-device (WakeNet9 + AFE).
+# Aplicar DEPOIS de sdkconfig.voice-node.
+#
+# O AFE é obrigatório no S3 (USE_ESP_WAKE_WORD sem AFE só existe em
+# C3/C5/C6/ESP32+PSRAM). O AEC fica automaticamente desligado porque o codec
+# simplex não tem canal de referência de playback — WakeNet funciona na mesma,
+# mas o mic ouve o altifalante: continua a ser half-duplex.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions/v2/16m_voice.csv"
+CONFIG_USE_AFE_WAKE_WORD=y
+CONFIG_SR_WN_WN9_JARVIS_TTS=y
+CONFIG_SEND_WAKE_WORD_DATA=y
+CONFIG_WAKE_WORD_DETECTION_IN_LISTENING=n

@@ -1,0 +1,8 @@
+# Nó de voz do Hermes — build próprio sobre o XH-S3E-AI V1.0
+# Aplicar por cima de sdkconfig.defaults + sdkconfig.defaults.esp32s3.
+CONFIG_BOARD_TYPE_SPARKLEIOT_XH_S3E_AI=y
+CONFIG_OLED_SSD1306_128X64=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_OTA_URL="http://192.168.1.235:8003/xiaozhi/ota/"
+# Placa sem OLED montado: não bloqueia o arranque, o driver falha e segue.
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y

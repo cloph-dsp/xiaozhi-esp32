@@ -203,6 +203,11 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 
     if (wake_detector_ == WakeDetector::kWakeNet) {
         afe_iface_->disable_wakenet(afe_data_);
+        // Nota: o limiar do WakeNet fica no default. O wn10_pt_olaesp é treinado
+        // com falantes portugueses, ao contrário do wn9_jarvis (inglês), que
+        // precisava de baixar o limiar para tolerar sotaque. Chamar
+        // set_wakenet_threshold aqui falha (err=-1) porque o WakeNet ainda não
+        // está inicializado — só faz sentido depois de enable_wakenet.
     }
     if (codec_->input_reference()) {
         afe_iface_->disable_aec(afe_data_);
