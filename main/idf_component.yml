@@ -42,7 +42,9 @@ dependencies:
   espressif/esp_codec_dev: ~1.6.2
   espressif/esp-sr:
     git: https://github.com/espressif/esp-sr
-    version: master
+    # master @ 2026-11-27: primeiro commit com wn10_pt_olaesp (Ola ESP).
+    # Fixado por SHA — nenhuma release publicada traz modelos wn10.
+    version: bb552f1a559396a17681299cb3e199a0f1a4520a
   espressif/button: ~4.2.1
   espressif/knob: ^1.1.0
   esphome/esp-hub75:
