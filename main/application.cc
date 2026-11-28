@@ -26,7 +26,7 @@
 // Ver o bloco MAIN_EVENT_CLOCK_TICK e o handler do "tts stop".
 static constexpr int64_t kWakeTailGuardUs = 450 * 1000;   // cauda da palavra a descartar
 static constexpr int64_t kSilenceStopUs   = 1500 * 1000;  // silêncio que fecha o turno
-static constexpr int64_t kNoVoiceIdleUs   = 60000 * 1000; // rede de segurança: turno sem voz nenhuma
+static constexpr int64_t kNoVoiceIdleUs   = 15000 * 1000; // rede de segurança: turno sem voz nenhuma
 static constexpr int64_t kPostTtsGuardUs  = 500 * 1000;   // cauda do TTS a descartar
 static constexpr bool    kFollowUpEnabled = true;         // reabre o mic após a resposta
 // Barge-in: quanto tempo a voz tem de persistir sobre a resposta para contar como
@@ -35,7 +35,10 @@ static constexpr bool    kFollowUpEnabled = true;         // reabre o mic após 
 static constexpr int64_t kBargeInConfirmUs = 240 * 1000;
 // Piso de energia para o barge-in. Ruido de fundo fica abaixo disto; voz
 // normal (a 30-50 cm) fica bem acima. Afinar com a sonda "vad/rms".
-static constexpr int     kBargeInMinRms  = 600;
+static constexpr int     kMinVoiceRms     = 900;   // voz de perto, pos-AEC
+// Acima disto a sala tem uma fonte continua (TV, video, musica): o barge-in
+// livre cala-se e fica so a wake word. Voz humana nao sustenta este nivel.
+static constexpr int     kQuietRoomRms    = 500;
 
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
@@ -292,12 +295,22 @@ void Application::Run() {
                 // O VAD do WebRTC marca ruido de fundo como fala. Exigir tambem
                 // energia acima do ruido: so voz conta para interromper.
                 const int rms = audio_service_.GetVoiceRms();
+                // Piso de ruido da sala (EMA). Uma televisao ou um video no
+                // YouTube soa exactamente como uma pessoa: sem isto o device
+                // responde ao que estiver a tocar e fala sozinho.
+                const bool vad = audio_service_.IsVoiceDetected();
+                if (!vad) {
+                    noise_floor_ = noise_floor_ == 0 ? rms : (noise_floor_ * 7 + rms) / 8;
+                }
                 static int probe_div = 0;
                 if ((++probe_div % 20) == 0) {
-                    ESP_LOGI(TAG, "Sonda barge-in: vad=%d rms=%d",
-                             audio_service_.IsVoiceDetected(), rms);
+                    ESP_LOGI(TAG, "Sonda barge-in: vad=%d rms=%d floor=%d",
+                             vad, rms, noise_floor_);
                 }
-                if (audio_service_.IsVoiceDetected() && rms >= kBargeInMinRms) {
+                // Sala ruidosa: barge-in livre desligado, so a wake word.
+                const bool quiet_room = noise_floor_ < kQuietRoomRms;
+                const bool loud_enough = rms >= kMinVoiceRms && rms > noise_floor_ * 3;
+                if (vad && quiet_room && loud_enough) {
                     if (barge_in_candidate_us_ == 0) {
                         barge_in_candidate_us_ = now_us;
                     } else if (now_us - barge_in_candidate_us_ > kBargeInConfirmUs) {
@@ -317,7 +330,7 @@ void Application::Run() {
             // enviadas, o ASR transcreve-as («olaesppt») e o Hermes responde
             // ao próprio gatilho. Descartar os pacotes da janela de guarda —
             // mas sempre drenar a fila, senão o codec bloqueia.
-            const bool discard = GetDeviceState() != kDeviceStateListening ||
+            const bool discard = dormant_ || GetDeviceState() != kDeviceStateListening ||
                                  esp_timer_get_time() < discard_audio_until_us_;
             while (auto packet = audio_service_.PopPacketFromSendQueue()) {
                 if (discard) {
@@ -760,7 +773,10 @@ void Application::InitializeProtocol() {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
-                            if (kFollowUpEnabled && !aborted_ && !dormant_) {
+                            // Sala com TV/video: nao reabrir o mic — apanharia
+                            // a fonte e responderia a ela.
+                            if (kFollowUpEnabled && !aborted_ && !dormant_ &&
+                                noise_floor_ < kQuietRoomRms) {
                                 // Conversa seguida: em vez de cair para Idle e
                                 // obrigar a nova wake word, reabre o mic com as
                                 // mesmas regras (fecha por silêncio). A cauda do
@@ -1535,6 +1551,17 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
 void Application::ToggleDormant() {
     dormant_ = !dormant_;
     audio_service_.EnableWakeWordDetection(!dormant_);
+    if (dormant_) {
+        // Fechar o turno aberto: em dormência nada deve entrar pelo mic, e um
+        // turno esquecido acaba fechado pelo limite de 60 s — o servidor recebia
+        // ruído, transcrevia-o e o device respondia em voz alta depois de dormir.
+        wake_word_turn_ = false;
+        voice_seen_ = false;
+        barge_in_candidate_us_ = 0;
+        if (GetDeviceState() == kDeviceStateListening) {
+            StopListening();
+        }
+    }
     auto led = Board::GetInstance().GetLed();
     if (led != nullptr) {
         led->SetOn(!dormant_);

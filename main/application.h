@@ -169,6 +169,7 @@ private:
     int64_t discard_audio_until_us_ = 0;  // cauda da wake word / do TTS a ignorar
     int64_t barge_in_candidate_us_ = 0;   // voz detectada a falar (0 = sem candidato)
     bool barge_in_pending_ = false;       // turno aberto por barge-in (fecha por silêncio)
+    int noise_floor_ = 0;                 // EMA do ruido da sala (pos-AEC)
     bool dormant_ = false;   // modo dormir: wake word desligada, LED apagado
     TaskHandle_t activation_task_handle_ = nullptr;
 
