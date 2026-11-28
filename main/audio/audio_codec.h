@@ -70,7 +70,9 @@ protected:
     int input_channels_ = 1;
     int output_channels_ = 1;
     int output_volume_ = 70;
-    float input_gain_ = 0.0;
+    // Ganho de software no mic (multiplicador, 1.0 = sem ganho). O INMP441 não
+    // tem ganho de hardware acessível e o AGC do AFE saturava o sinal.
+    float input_gain_ = 1.0f;
 
     virtual int Read(int16_t* dest, int samples) = 0;
     virtual int Write(const int16_t* data, int samples) = 0;

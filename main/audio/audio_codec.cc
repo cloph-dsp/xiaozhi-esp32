@@ -31,6 +31,13 @@ bool AudioCodec::InputData(std::vector<int16_t>& data) {
         if (got <= 0) {
             return false;
         }
+        if (input_gain_ != 1.0f) {
+            // Ganho fixo com saturação: controlado, ao contrário do AGC.
+            for (int i = 0; i < got; ++i) {
+                const int32_t v = static_cast<int32_t>(mic_scratch_[i] * input_gain_);
+                mic_scratch_[i] = static_cast<int16_t>(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+            }
+        }
         ref_scratch_.resize(got);
         FillReference(ref_scratch_.data(), got);
         for (int i = 0; i < got; ++i) {

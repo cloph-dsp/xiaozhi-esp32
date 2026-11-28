@@ -134,6 +134,11 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     afe_config->aec_init = codec_->input_reference();
     afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
+    // Supressão de ruído: com um aspirador/secador o ADC satura e o VAD deixa
+    // de distinguir voz de ruído — o turno nunca fechava. WebRTC NS é o modo
+    // embutido (não precisa de modelo extra na partição).
+    // NS desligada: o modelo "WEBRTC" nao existe nesta particao (falha no init)
+    // e o ESP-SR avisa que a supressao de ruido piora o reconhecimento.
     afe_config->ns_init = false;
     afe_config->vad_init = kUseAfeForVoiceProcessing;
     afe_config->vad_mode = VAD_MODE_0;
@@ -182,8 +187,10 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
             }
         }
     }
-    afe_config->agc_init = true;   // o INMP441 é um mic nu, sem AGC: sem isto o
-                                   // nível varia com a distância e o ASR erra
+    // AGC desligado: medido nas gravações reais, o AGC levava o sinal a 0 dBFS
+    // (clipping), o que distorce e estraga o ASR — erros do tipo "ruído"→"uído".
+    // O ganho passa a ser fixo e controlado em AudioCodec::InputData.
+    afe_config->agc_init = false;
     afe_config->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
 
     ESP_LOGI(TAG, "Before AFE create: free=%u min=%u largest=%u",

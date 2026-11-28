@@ -27,6 +27,9 @@
 static constexpr int64_t kWakeTailGuardUs = 450 * 1000;   // cauda da palavra a descartar
 static constexpr int64_t kSilenceStopUs   = 1500 * 1000;  // silêncio que fecha o turno
 static constexpr int64_t kNoVoiceIdleUs   = 15000 * 1000; // rede de segurança: turno sem voz nenhuma
+// Tecto absoluto do turno. Com ruído contínuo (aspirador, secador) o VAD nunca
+// vê silêncio e o mic ficava aberto para sempre: ao fim disto fecha na mesma.
+static constexpr int64_t kMaxTurnUs       = 20000 * 1000;
 static constexpr int64_t kPostTtsGuardUs  = 150 * 1000;   // cauda do TTS a descartar
 static constexpr bool    kFollowUpEnabled = true;         // reabre o mic após a resposta
 // Barge-in: quanto tempo a voz tem de persistir sobre a resposta para contar como
@@ -297,8 +300,16 @@ void Application::Run() {
             // em sala silenciosa e responder à televisão.
             const int rms = audio_service_.GetVoiceRms();
             const bool vad = audio_service_.IsVoiceDetected();
-            if (audio_service_.IsAudioProcessorRunning() && !vad) {
-                noise_floor_ = noise_floor_ == 0 ? rms : (noise_floor_ * 7 + rms) / 8;
+            if (audio_service_.IsAudioProcessorRunning()) {
+                // Piso da sala: desce logo, sobe devagar. Actualizar so com o VAD
+                // em silencio deixava o piso a zero com ruido continuo (aspirador);
+                // com piso zero o barge-in julgava-se sempre em sala silenciosa e
+                // disparava com o proprio ruido, em ciclo.
+                if (noise_floor_ == 0 || rms < noise_floor_) {
+                    noise_floor_ = rms;
+                } else {
+                    noise_floor_ += (rms - noise_floor_) / 256;
+                }
             }
             if (GetDeviceState() == kDeviceStateSpeaking) {
                 // Sala ruidosa: barge-in livre desligado, so a wake word.
@@ -375,9 +386,21 @@ void Application::Run() {
             if (wake_word_turn_ && GetDeviceState() == kDeviceStateListening &&
                 listening_mode_ == kListeningModeManualStop) {
                 const int64_t now_us = esp_timer_get_time();
+                // Voz = VAD + energia acima do piso de ruído da sala. Sem a
+                // energia, um aspirador sustenta o VAD ligado e o turno nunca
+                // fecha.
+                // Fecho por silencio confia no VAD: com ruido continuo ele nunca
+                // ve silencio, mas o tecto de 20 s fecha o turno na mesma.
                 if (audio_service_.IsVoiceDetected()) {
                     voice_seen_ = true;
                     last_voice_us_ = now_us;
+                }
+                // Tecto: 20 s de turno e fecha, haja ou não silêncio.
+                if (now_us - listen_opened_us_ > kMaxTurnUs) {
+                    ESP_LOGI(TAG, "Turno fechado: tecto de 20 s");
+                    wake_word_turn_ = false;
+                    voice_seen_ = false;
+                    StopListening();
                 }
                 if (voice_seen_) {
                     if (now_us - last_voice_us_ > kSilenceStopUs) {
