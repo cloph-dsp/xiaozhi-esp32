@@ -391,7 +391,8 @@ void Application::Run() {
                 // fecha.
                 // Fecho por silencio confia no VAD: com ruido continuo ele nunca
                 // ve silencio, mas o tecto de 20 s fecha o turno na mesma.
-                if (audio_service_.IsVoiceDetected()) {
+                const int rms = audio_service_.GetVoiceRms();
+                if (audio_service_.IsVoiceDetected() && rms > noise_floor_ * 3 / 2) {
                     voice_seen_ = true;
                     last_voice_us_ = now_us;
                 }
@@ -790,10 +791,10 @@ void Application::InitializeProtocol() {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
-                            // Sala com TV/video: nao reabrir o mic — apanharia
-                            // a fonte e responderia a ela.
-                            if (kFollowUpEnabled && !aborted_ && !dormant_ &&
-                                noise_floor_ < kQuietRoomRms) {
+                            // Follow-up sempre que a resposta termina. Quem
+                            // decide se ha voz e o piso de ruido no fecho do
+                            // turno, nao a abertura.
+                            if (kFollowUpEnabled && !aborted_ && !dormant_) {
                                 // Conversa seguida: em vez de cair para Idle e
                                 // obrigar a nova wake word, reabre o mic com as
                                 // mesmas regras (fecha por silêncio). A cauda do
