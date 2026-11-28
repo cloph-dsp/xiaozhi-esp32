@@ -28,7 +28,7 @@ static constexpr int64_t kWakeTailGuardUs = 450 * 1000;   // cauda da palavra a 
 static constexpr int64_t kSilenceStopUs   = 1500 * 1000;  // silêncio que fecha o turno
 static constexpr int64_t kNoVoiceIdleUs   = 60000 * 1000; // rede de segurança: turno sem voz nenhuma
 static constexpr int64_t kPostTtsGuardUs  = 500 * 1000;   // cauda do TTS a descartar
-static constexpr bool    kFollowUpEnabled = false;        // reabre o mic após a resposta
+static constexpr bool    kFollowUpEnabled = true;        // reabre o mic após a resposta
 
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
@@ -719,7 +719,7 @@ void Application::InitializeProtocol() {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
-                            if (kFollowUpEnabled && !aborted_) {
+                            if (kFollowUpEnabled && !aborted_ && !dormant_) {
                                 // Conversa seguida: em vez de cair para Idle e
                                 // obrigar a nova wake word, reabre o mic com as
                                 // mesmas regras (fecha por silêncio). A cauda do
@@ -1146,11 +1146,11 @@ void Application::HandleStateChangedEvent() {
 
             // Make sure the audio processor is running
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
-                // For auto mode, wait for the playback queue to drain before enabling
-                // voice processing. This prevents audio truncation when STOP arrives
-                // late due to network jitter. Instead of blocking the main loop here,
-                // defer the start until MAIN_EVENT_PLAYBACK_DRAINED arrives.
-                if (listening_mode_ == kListeningModeAutoStop && !audio_service_.IsPlaybackIdle()) {
+                // Esperar que a fila de reprodução drene antes de abrir o mic.
+                // Vale para todos os modos: sem AEC, abrir o mic com o
+                // altifalante ainda a tocar capta a cauda do TTS (e corta-a,
+                // porque EnableVoiceProcessing faz ResetDecoder).
+                if (!audio_service_.IsPlaybackIdle()) {
                     pending_listening_start_ = true;
                 } else {
                     StartListeningAudio();
