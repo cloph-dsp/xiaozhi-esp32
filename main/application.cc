@@ -85,6 +85,10 @@ void Application::Initialize() {
     auto codec = board.GetAudioCodec();
     audio_service_.Initialize(codec);
     audio_service_.Start();
+    // Com referência de playback disponível, ligar o AEC do device ao arranque.
+    // Sem isto o AFE fica com o AEC desligado (o xiaozhi só o liga por long-press
+    // no BOOT, via SetAecMode).
+    audio_service_.EnableDeviceAec(aec_mode_ == kAecOnDeviceSide);
     ESP_LOGI(TAG, "After board/audio init");
     SystemInfo::PrintHeapStats();
 
@@ -1164,20 +1168,18 @@ void Application::HandleStateChangedEvent() {
 
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);
-                // Sem AEC (codec simplex, INMP441 sem referência de playback) o
-                // mic ouve o altifalante. Com o WakeNet armado a falar, a própria
-                // resposta dispara a wake word, o device interrompe-se a meio e
-                // entra em ciclo. Barge-in só é seguro com AEC.
-                audio_service_.EnableWakeWordDetection(false);
+                // Barge-in: o WakeNet fica armado a falar. Só é seguro porque o
+                // AEC do device está ligado com referência de playback por
+                // software (ver AudioCodec::PushReference).
+                audio_service_.EnableWakeWordDetection(!dormant_ && audio_service_.IsAfeWakeWord());
             }
             audio_service_.ResetDecoder();
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
             audio_service_.EnableVoiceProcessing(false);
-            // Idem: a notificação também sai pelo altifalante e voltava a
-            // disparar a wake word.
-            audio_service_.EnableWakeWordDetection(false);
+            // Barge-in também nas notificações, com AEC activo.
+            audio_service_.EnableWakeWordDetection(!dormant_ && audio_service_.IsAfeWakeWord());
             break;
         case kDeviceStateWifiConfiguring:
             audio_service_.EnableVoiceProcessing(false);

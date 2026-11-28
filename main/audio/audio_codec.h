@@ -38,6 +38,14 @@ public:
     virtual bool InputData(std::vector<int16_t>& data);
     virtual void Start();
 
+    // Referência de playback para AEC por software. Boards sem caminho de
+    // referência por hardware (codec I2S simplex: um I2S para o mic, outro para
+    // o amp) podem na mesma alimentar o AEC do ESP-SR com o sinal que estão a
+    // tocar — nós geramo-lo, por isso sabe-se exactamente qual é.
+    // Chamar com o PCM já na taxa de saída do codec (output_sample_rate()).
+    void PushReference(const int16_t* pcm, int samples);
+    void EnableInputReference(bool enable);
+
     inline bool duplex() const { return duplex_; }
     inline bool input_reference() const { return input_reference_; }
     inline int input_sample_rate() const { return input_sample_rate_; }
@@ -66,6 +74,21 @@ protected:
 
     virtual int Read(int16_t* dest, int samples) = 0;
     virtual int Write(const int16_t* data, int samples) = 0;
+
+private:
+    // Ring buffer da referência, já reamostrado para 16 kHz (taxa do AFE).
+    static constexpr size_t kRefRingSamples = 16000;   // 1 s
+    // Atraso da referência em relação ao mic. Compensa o DMA do I2S e os
+    // buffers de saída; afinar com o `aec_filter_length` do AFE.
+    static constexpr size_t kRefDelaySamples = 480;    // 30 ms a 16 kHz
+    std::vector<int16_t> ref_ring_;
+    size_t ref_write_ = 0;
+    size_t ref_read_ = 0;
+    bool ref_started_ = false;
+    int ref_phase_ = 0;
+    std::mutex ref_mutex_;
+    std::vector<int16_t> mic_scratch_;
+    int16_t NextReferenceSample();
 };
 
 #endif // _AUDIO_CODEC_H

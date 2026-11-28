@@ -348,6 +348,7 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
+        codec_->PushReference(task.pcm.data(), static_cast<int>(task.pcm.size()));
         codec_->OutputData(task.pcm);
 
         /* Update the last output time */

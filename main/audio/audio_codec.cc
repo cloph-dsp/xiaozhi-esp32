@@ -19,11 +19,76 @@ void AudioCodec::OutputData(std::vector<int16_t>& data) {
 }
 
 bool AudioCodec::InputData(std::vector<int16_t>& data) {
+    if (input_reference_ && input_channels_ >= 2) {
+        // O I2S só devolve o mic. Ler mono e interleave com o canal R
+        // sintetizado; passar data.size() ao Read leria o dobro do mic.
+        const int frames = static_cast<int>(data.size() / input_channels_);
+        if (frames <= 0) {
+            return false;
+        }
+        mic_scratch_.resize(frames);
+        int got = Read(mic_scratch_.data(), frames);
+        if (got <= 0) {
+            return false;
+        }
+        for (int i = 0; i < got; ++i) {
+            data[static_cast<size_t>(i) * input_channels_] = mic_scratch_[i];
+            for (int c = 1; c < input_channels_; ++c) {
+                data[static_cast<size_t>(i) * input_channels_ + c] = NextReferenceSample();
+            }
+        }
+        return true;
+    }
+
     int samples = Read(data.data(), data.size());
     if (samples > 0) {
         return true;
     }
     return false;
+}
+
+void AudioCodec::EnableInputReference(bool enable) {
+    input_reference_ = enable;
+    input_channels_ = enable ? 2 : 1;
+    ref_ring_.assign(kRefRingSamples, 0);
+    ref_write_ = ref_read_ = 0;
+    ref_started_ = false;
+    ref_phase_ = 0;
+    ESP_LOGI(TAG, "Input reference (software AEC) %s", enable ? "on" : "off");
+}
+
+void AudioCodec::PushReference(const int16_t* pcm, int samples) {
+    if (!input_reference_ || pcm == nullptr || samples <= 0 || ref_ring_.empty()) {
+        return;
+    }
+    const int in_rate = output_sample_rate_ > 0 ? output_sample_rate_ : 16000;
+    std::lock_guard<std::mutex> lock(ref_mutex_);
+    for (int i = 0; i < samples; ++i) {
+        // Reamostragem por acumulador de fase (24 kHz -> 16 kHz dá 2 em cada 3).
+        ref_phase_ += 16000;
+        while (ref_phase_ >= in_rate) {
+            ref_phase_ -= in_rate;
+            ref_ring_[ref_write_] = pcm[i];
+            ref_write_ = (ref_write_ + 1) % ref_ring_.size();
+        }
+    }
+}
+
+int16_t AudioCodec::NextReferenceSample() {
+    std::lock_guard<std::mutex> lock(ref_mutex_);
+    const size_t n = ref_ring_.size();
+    if (n == 0) {
+        return 0;
+    }
+    if (!ref_started_) {
+        // Arranca atrasado em kRefDelaySamples: a referência tem de corresponder
+        // ao que já saiu pela coluna, não ao que acabou de entrar na fila.
+        ref_read_ = (ref_write_ + n - (kRefDelaySamples % n)) % n;
+        ref_started_ = true;
+    }
+    int16_t v = ref_ring_[ref_read_];
+    ref_read_ = (ref_read_ + 1) % n;
+    return v;
 }
 
 void AudioCodec::Start() {
