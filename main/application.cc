@@ -27,7 +27,7 @@
 static constexpr int64_t kWakeTailGuardUs = 450 * 1000;   // cauda da palavra a descartar
 static constexpr int64_t kSilenceStopUs   = 1500 * 1000;  // silêncio que fecha o turno
 static constexpr int64_t kNoVoiceIdleUs   = 15000 * 1000; // rede de segurança: turno sem voz nenhuma
-static constexpr int64_t kPostTtsGuardUs  = 500 * 1000;   // cauda do TTS a descartar
+static constexpr int64_t kPostTtsGuardUs  = 150 * 1000;   // cauda do TTS a descartar
 static constexpr bool    kFollowUpEnabled = true;         // reabre o mic após a resposta
 // Barge-in: quanto tempo a voz tem de persistir sobre a resposta para contar como
 // interrupção. Curto demais apanha ruído e a cauda do próprio TTS; 240 ms é uma
@@ -291,22 +291,16 @@ void Application::Run() {
             // o servidor — só em Listening. Se a voz persistir sobre a resposta,
             // interrompe: barge-in sem wake word.
             const int64_t now_us = esp_timer_get_time();
+            // Piso de ruido da sala (EMA), medido sempre que o mic corre — também
+            // em Listening. Medido só a falar, ficava velho: bastava ligar a TV
+            // depois de uma resposta em silêncio para o barge-in se julgar ainda
+            // em sala silenciosa e responder à televisão.
+            const int rms = audio_service_.GetVoiceRms();
+            const bool vad = audio_service_.IsVoiceDetected();
+            if (audio_service_.IsAudioProcessorRunning() && !vad) {
+                noise_floor_ = noise_floor_ == 0 ? rms : (noise_floor_ * 7 + rms) / 8;
+            }
             if (GetDeviceState() == kDeviceStateSpeaking) {
-                // O VAD do WebRTC marca ruido de fundo como fala. Exigir tambem
-                // energia acima do ruido: so voz conta para interromper.
-                const int rms = audio_service_.GetVoiceRms();
-                // Piso de ruido da sala (EMA). Uma televisao ou um video no
-                // YouTube soa exactamente como uma pessoa: sem isto o device
-                // responde ao que estiver a tocar e fala sozinho.
-                const bool vad = audio_service_.IsVoiceDetected();
-                if (!vad) {
-                    noise_floor_ = noise_floor_ == 0 ? rms : (noise_floor_ * 7 + rms) / 8;
-                }
-                static int probe_div = 0;
-                if ((++probe_div % 20) == 0) {
-                    ESP_LOGI(TAG, "Sonda barge-in: vad=%d rms=%d floor=%d",
-                             vad, rms, noise_floor_);
-                }
                 // Sala ruidosa: barge-in livre desligado, so a wake word.
                 const bool quiet_room = noise_floor_ < kQuietRoomRms;
                 const bool loud_enough = rms >= kMinVoiceRms && rms > noise_floor_ * 3;

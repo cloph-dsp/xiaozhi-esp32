@@ -31,10 +31,12 @@ bool AudioCodec::InputData(std::vector<int16_t>& data) {
         if (got <= 0) {
             return false;
         }
+        ref_scratch_.resize(got);
+        FillReference(ref_scratch_.data(), got);
         for (int i = 0; i < got; ++i) {
             data[static_cast<size_t>(i) * input_channels_] = mic_scratch_[i];
             for (int c = 1; c < input_channels_; ++c) {
-                data[static_cast<size_t>(i) * input_channels_ + c] = NextReferenceSample();
+                data[static_cast<size_t>(i) * input_channels_ + c] = ref_scratch_[i];
             }
         }
         return true;
@@ -54,6 +56,8 @@ void AudioCodec::EnableInputReference(bool enable) {
     ref_write_ = ref_read_ = 0;
     ref_started_ = false;
     ref_phase_ = 0;
+    mic_scratch_.reserve(1024);
+    ref_scratch_.reserve(1024);
     ESP_LOGI(TAG, "Input reference (software AEC) %s", enable ? "on" : "off");
 }
 
@@ -71,6 +75,25 @@ void AudioCodec::PushReference(const int16_t* pcm, int samples) {
             ref_ring_[ref_write_] = pcm[i];
             ref_write_ = (ref_write_ + 1) % ref_ring_.size();
         }
+    }
+}
+
+void AudioCodec::FillReference(int16_t* dst, int frames) {
+    std::lock_guard<std::mutex> lock(ref_mutex_);
+    const size_t n = ref_ring_.size();
+    if (n == 0 || dst == nullptr) {
+        for (int i = 0; i < frames; ++i) {
+            if (dst != nullptr) dst[i] = 0;
+        }
+        return;
+    }
+    if (!ref_started_) {
+        ref_read_ = (ref_write_ + n - (kRefDelaySamples % n)) % n;
+        ref_started_ = true;
+    }
+    for (int i = 0; i < frames; ++i) {
+        dst[i] = ref_ring_[ref_read_];
+        ref_read_ = (ref_read_ + 1) % n;
     }
 }
 

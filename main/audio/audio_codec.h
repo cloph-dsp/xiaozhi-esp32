@@ -88,7 +88,11 @@ private:
     int ref_phase_ = 0;
     std::mutex ref_mutex_;
     std::vector<int16_t> mic_scratch_;
+    std::vector<int16_t> ref_scratch_;
     int16_t NextReferenceSample();
+    // Enche um bloco de referência com um único lock, em vez de um lock por
+    // amostra (eram 16 000 por segundo no caminho do AEC).
+    void FillReference(int16_t* dst, int frames);
 };
 
 #endif // _AUDIO_CODEC_H
