@@ -17,6 +17,12 @@ public:
 
     void OnStateChanged() override;
 
+    // Públicos para o board poder apagar/acender o LED fora de uma transição de
+    // estado (ex.: modo dormir, que não muda de estado).
+    void TurnOn();
+    void TurnOff();
+    void SetColor(uint8_t r, uint8_t g, uint8_t b);
+
 private:
     std::mutex mutex_;
     TaskHandle_t blink_task_ = nullptr;
@@ -32,9 +38,6 @@ private:
     void BlinkOnce();
     void Blink(int times, int interval_ms);
     void StartContinuousBlink(int interval_ms);
-    void TurnOn();
-    void TurnOff();
-    void SetColor(uint8_t r, uint8_t g, uint8_t b);
 };
 
 #endif // _SINGLE_LED_H_

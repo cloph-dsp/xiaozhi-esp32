@@ -114,6 +114,8 @@ public:
     void WakeWordInvoke(const std::string& wake_word);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
+    void ToggleDormant();
+    bool IsDormant() const { return dormant_; }
     void SendMcpMessage(const std::string& payload);
     void RegisterMcpBroadcastCallback(std::function<void(const std::string&)> callback);
     void SetAecMode(AecMode mode);
@@ -158,10 +160,14 @@ private:
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     int clock_ticks_ = 0;
-    // Turno aberto pela wake word: não há botão para largar, por isso fecha
-    // por silêncio (ver MAIN_EVENT_CLOCK_TICK em application.cc).
+    // Turno de voz aberto sem botão para largar (wake word ou seguimento):
+    // fecha por silêncio. Ver MAIN_EVENT_CLOCK_TICK em application.cc.
     bool wake_word_turn_ = false;
-    int64_t last_voice_us_ = 0;
+    bool voice_seen_ = false;          // já houve voz neste turno?
+    int64_t last_voice_us_ = 0;        // última vez que o VAD viu voz
+    int64_t listen_opened_us_ = 0;     // quando o mic deste turno abriu
+    int64_t discard_audio_until_us_ = 0;  // cauda da wake word / do TTS a ignorar
+    bool dormant_ = false;   // modo dormir: wake word desligada, LED apagado
     TaskHandle_t activation_task_handle_ = nullptr;
 
 

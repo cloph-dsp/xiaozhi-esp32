@@ -181,7 +181,8 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
             }
         }
     }
-    afe_config->agc_init = false;
+    afe_config->agc_init = true;   // o INMP441 é um mic nu, sem AGC: sem isto o
+                                   // nível varia com a distância e o ASR erra
     afe_config->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
 
     ESP_LOGI(TAG, "Before AFE create: free=%u min=%u largest=%u",

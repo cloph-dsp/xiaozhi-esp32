@@ -22,6 +22,14 @@
 
 #define TAG "Application"
 
+// Ciclo de vida dos turnos de voz sem botão (wake word e seguimento).
+// Ver o bloco MAIN_EVENT_CLOCK_TICK e o handler do "tts stop".
+static constexpr int64_t kWakeTailGuardUs = 450 * 1000;   // cauda da palavra a descartar
+static constexpr int64_t kSilenceStopUs   = 1500 * 1000;  // silêncio que fecha o turno
+static constexpr int64_t kNoVoiceIdleUs   = 60000 * 1000; // rede de segurança: turno sem voz nenhuma
+static constexpr int64_t kPostTtsGuardUs  = 500 * 1000;   // cauda do TTS a descartar
+static constexpr bool    kFollowUpEnabled = true;         // reabre o mic após a resposta
+
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
@@ -265,7 +273,15 @@ void Application::Run() {
         }
 
         if (bits & MAIN_EVENT_SEND_AUDIO) {
+            // A wake word («Olá ESP») e a cauda do TTS são fala: se forem
+            // enviadas, o ASR transcreve-as («olaesppt») e o Hermes responde
+            // ao próprio gatilho. Descartar os pacotes da janela de guarda —
+            // mas sempre drenar a fila, senão o codec bloqueia.
+            const bool discard = esp_timer_get_time() < discard_audio_until_us_;
             while (auto packet = audio_service_.PopPacketFromSendQueue()) {
+                if (discard) {
+                    continue;
+                }
                 if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
                     // Drop the remaining packets. Leaving them in the queue would
                     // stall the Opus codec task (it waits for queue space), which in
@@ -303,18 +319,34 @@ void Application::Run() {
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
 
-            // Turno aberto por wake word: em ManualStop não há botão para
-            // largar, por isso fecha após SILENCE_STOP_MS sem voz. Sem isto o
-            // canal ficava a ouvir para sempre e a wake word nunca re-armava.
+            // Turno de voz sem botão: fica aberto enquanto houver voz e fecha por
+            // silêncio. O contador é alimentado pelo callback de VAD (por
+            // transição, não por polling) e reforçado aqui, porque o tick é de 1 s.
+            // kNoVoiceIdleUs é só rede de segurança para o turno que nunca teve
+            // voz nenhuma — não limita quem está a falar.
             if (wake_word_turn_ && GetDeviceState() == kDeviceStateListening &&
                 listening_mode_ == kListeningModeManualStop) {
-                constexpr int64_t kSilenceStopUs = 2500 * 1000;
-                if (last_voice_us_ != 0 &&
-                    esp_timer_get_time() - last_voice_us_ > kSilenceStopUs) {
-                    ESP_LOGI(TAG, "Wake word turn closed after silence");
+                const int64_t now_us = esp_timer_get_time();
+                if (audio_service_.IsVoiceDetected()) {
+                    voice_seen_ = true;
+                    last_voice_us_ = now_us;
+                }
+                if (voice_seen_) {
+                    if (now_us - last_voice_us_ > kSilenceStopUs) {
+                        ESP_LOGI(TAG, "Turno fechado: %lld ms de silêncio",
+                                 (long long)((now_us - last_voice_us_) / 1000));
+                        wake_word_turn_ = false;
+                        voice_seen_ = false;
+                        // Só StopListening(): HandleStopListeningEvent envia o
+                        // "listen stop" e põe o device em Idle. Forçar Idle aqui
+                        // fazia o evento encontrar o estado já mudado e o stop
+                        // nunca saía — o servidor ficava à espera e não havia ASR.
+                        StopListening();
+                    }
+                } else if (now_us - listen_opened_us_ > kNoVoiceIdleUs) {
+                    ESP_LOGI(TAG, "Turno fechado: nunca houve voz");
                     wake_word_turn_ = false;
                     StopListening();
-                    SetDeviceState(kDeviceStateIdle);
                 }
             }
 
@@ -687,7 +719,20 @@ void Application::InitializeProtocol() {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
-                            SetDeviceState(kDeviceStateIdle);
+                            if (kFollowUpEnabled && !aborted_) {
+                                // Conversa seguida: em vez de cair para Idle e
+                                // obrigar a nova wake word, reabre o mic com as
+                                // mesmas regras (fecha por silêncio). A cauda do
+                                // TTS é descartada para não ser transcrita.
+                                wake_word_turn_ = true;
+                                voice_seen_ = false;
+                                listen_opened_us_ = esp_timer_get_time();
+                                last_voice_us_ = listen_opened_us_;
+                                discard_audio_until_us_ = listen_opened_us_ + kPostTtsGuardUs;
+                                SetListeningMode(kListeningModeManualStop);
+                            } else {
+                                SetDeviceState(kDeviceStateIdle);
+                            }
                         } else {
                             SetDeviceState(kDeviceStateListening);
                         }
@@ -902,7 +947,9 @@ void Application::HandleStartListeningEvent() {
 
     // Botão: turno manual, fecha ao largar — não pelo temporizador de silêncio.
     wake_word_turn_ = false;
-    last_voice_us_ = esp_timer_get_time();
+    voice_seen_ = false;
+    listen_opened_us_ = esp_timer_get_time();
+    last_voice_us_ = listen_opened_us_;
 
     if (state == kDeviceStateNotifying) {
         StopNotification();
@@ -979,7 +1026,7 @@ void Application::HandleWakeWordDetectedEvent() {
             audio_service_.ResetDecoder();
             audio_service_.PlaySound(Lang::Sounds::OGG_POPUP);
             // Re-enable wake word detection as it was stopped by the detection itself
-            audio_service_.EnableWakeWordDetection(true);
+            audio_service_.EnableWakeWordDetection(!dormant_);
         } else {
             // Play popup sound and start listening again
             play_popup_on_listening_ = true;
@@ -1001,7 +1048,7 @@ void Application::BeginWakeWordInvoke(const std::string& wake_word) {
     if (!SetDeviceState(kDeviceStateConnecting)) {
         // Wake word detection was stopped by the detection itself; restore it
         // so the device does not become unresponsive to wake words.
-        audio_service_.EnableWakeWordDetection(true);
+        audio_service_.EnableWakeWordDetection(!dormant_);
         return;
     }
 
@@ -1038,8 +1085,13 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
     ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
     // Turno nascido da wake word: fecha por silêncio (ver CLOCK_TICK), porque
     // com o codec simplex não há AEC e o modo AutoStop ouviria o altifalante.
+    // A própria palavra é fala e ainda está a entrar pelo mic — daí a janela de
+    // descarte, senão o ASR transcreve o gatilho em vez da pergunta.
     wake_word_turn_ = true;
-    last_voice_us_ = esp_timer_get_time();
+    voice_seen_ = false;
+    listen_opened_us_ = esp_timer_get_time();
+    last_voice_us_ = listen_opened_us_;
+    discard_audio_until_us_ = listen_opened_us_ + kWakeTailGuardUs;
 #if CONFIG_SEND_WAKE_WORD_DATA
     // Encode and send the wake word data to the server
     while (auto packet = audio_service_.PopWakeWordPacket()) {
@@ -1081,7 +1133,7 @@ void Application::HandleStateChangedEvent() {
                     "neutral");  // Then set emotion (wechat mode checks child count)
             }
             audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(true);
+            audio_service_.EnableWakeWordDetection(!dormant_);
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -1113,14 +1165,14 @@ void Application::HandleStateChangedEvent() {
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);
                 // Only AFE wake word can be detected in speaking mode
-                audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+                audio_service_.EnableWakeWordDetection(!dormant_ && audio_service_.IsAfeWakeWord());
             }
             audio_service_.ResetDecoder();
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
             audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+            audio_service_.EnableWakeWordDetection(!dormant_ && audio_service_.IsAfeWakeWord());
             break;
         case kDeviceStateWifiConfiguring:
             audio_service_.EnableVoiceProcessing(false);
@@ -1223,7 +1275,7 @@ void Application::StartListeningAudio() {
 void Application::ConfigureWakeWordForListening() {
 #ifdef CONFIG_WAKE_WORD_DETECTION_IN_LISTENING
     // Enable wake word detection in listening mode (configured via Kconfig)
-    audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+    audio_service_.EnableWakeWordDetection(!dormant_ && audio_service_.IsAfeWakeWord());
 #else
     // Disable wake word detection in listening mode
     audio_service_.EnableWakeWordDetection(false);
@@ -1239,7 +1291,7 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
     auto& board = Board::GetInstance();
     board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
     audio_service_.EnableVoiceProcessing(false);
-    audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+    audio_service_.EnableWakeWordDetection(!dormant_ && audio_service_.IsAfeWakeWord());
     audio_service_.ReleaseWakeWordResources();
     while (audio_service_.PopPacketFromSendQueue()) {
         // Discard microphone audio left over from a previous conversation.
@@ -1427,6 +1479,16 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
             }
         });
     }
+}
+
+// Modo dormir: o oposto da wake word. Desliga o WakeNet (e o LED, via board)
+// para o device deixar de reagir a voz. O push-to-talk continua a funcionar,
+// para se poder falar deliberadamente sem sair do modo.
+void Application::ToggleDormant() {
+    dormant_ = !dormant_;
+    audio_service_.EnableWakeWordDetection(!dormant_);
+    ESP_LOGI(TAG, "Modo dormir %s", dormant_ ? "LIGADO — wake word desligada"
+                                             : "DESLIGADO — wake word armada");
 }
 
 bool Application::CanEnterSleepMode() {
