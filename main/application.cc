@@ -28,7 +28,11 @@ static constexpr int64_t kWakeTailGuardUs = 450 * 1000;   // cauda da palavra a 
 static constexpr int64_t kSilenceStopUs   = 1500 * 1000;  // silêncio que fecha o turno
 static constexpr int64_t kNoVoiceIdleUs   = 60000 * 1000; // rede de segurança: turno sem voz nenhuma
 static constexpr int64_t kPostTtsGuardUs  = 500 * 1000;   // cauda do TTS a descartar
-static constexpr bool    kFollowUpEnabled = true;        // reabre o mic após a resposta
+static constexpr bool    kFollowUpEnabled = true;         // reabre o mic após a resposta
+// Barge-in: quanto tempo a voz tem de persistir sobre a resposta para contar como
+// interrupção. Curto demais apanha ruído e a cauda do próprio TTS; 240 ms é uma
+// palavra curta.
+static constexpr int64_t kBargeInConfirmUs = 240 * 1000;
 
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
@@ -277,11 +281,29 @@ void Application::Run() {
         }
 
         if (bits & MAIN_EVENT_SEND_AUDIO) {
+            // A falar, o AFE corre (para o VAD e o AEC) mas o áudio não segue para
+            // o servidor — só em Listening. Se a voz persistir sobre a resposta,
+            // interrompe: barge-in sem wake word.
+            const int64_t now_us = esp_timer_get_time();
+            if (GetDeviceState() == kDeviceStateSpeaking) {
+                if (audio_service_.IsVoiceDetected()) {
+                    if (barge_in_candidate_us_ == 0) {
+                        barge_in_candidate_us_ = now_us;
+                    } else if (now_us - barge_in_candidate_us_ > kBargeInConfirmUs) {
+                        barge_in_candidate_us_ = 0;
+                        ESP_LOGI(TAG, "Barge-in: voz durante a resposta");
+                        StartListening();
+                    }
+                } else {
+                    barge_in_candidate_us_ = 0;
+                }
+            }
             // A wake word («Olá ESP») e a cauda do TTS são fala: se forem
             // enviadas, o ASR transcreve-as («olaesppt») e o Hermes responde
             // ao próprio gatilho. Descartar os pacotes da janela de guarda —
             // mas sempre drenar a fila, senão o codec bloqueia.
-            const bool discard = esp_timer_get_time() < discard_audio_until_us_;
+            const bool discard = GetDeviceState() != kDeviceStateListening ||
+                                 esp_timer_get_time() < discard_audio_until_us_;
             while (auto packet = audio_service_.PopPacketFromSendQueue()) {
                 if (discard) {
                     continue;
@@ -1167,10 +1189,10 @@ void Application::HandleStateChangedEvent() {
             display->SetStatus(Lang::Strings::SPEAKING);
 
             if (listening_mode_ != kListeningModeRealtime) {
-                audio_service_.EnableVoiceProcessing(false);
-                // Barge-in: o WakeNet fica armado a falar. Só é seguro porque o
-                // AEC do device está ligado com referência de playback por
-                // software (ver AudioCodec::PushReference).
+                // Barge-in: manter o AFE a correr a falar, para o VAD (e o AEC)
+                // verem o utilizador por cima da resposta. O áudio só segue para
+                // o servidor em estado Listening (ver MAIN_EVENT_SEND_AUDIO).
+                audio_service_.EnableVoiceProcessing(true);
                 audio_service_.EnableWakeWordDetection(!dormant_ && audio_service_.IsAfeWakeWord());
             }
             audio_service_.ResetDecoder();

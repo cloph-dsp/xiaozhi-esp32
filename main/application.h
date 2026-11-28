@@ -167,6 +167,7 @@ private:
     int64_t last_voice_us_ = 0;        // última vez que o VAD viu voz
     int64_t listen_opened_us_ = 0;     // quando o mic deste turno abriu
     int64_t discard_audio_until_us_ = 0;  // cauda da wake word / do TTS a ignorar
+    int64_t barge_in_candidate_us_ = 0;   // voz detectada a falar (0 = sem candidato)
     bool dormant_ = false;   // modo dormir: wake word desligada, LED apagado
     TaskHandle_t activation_task_handle_ = nullptr;
 
