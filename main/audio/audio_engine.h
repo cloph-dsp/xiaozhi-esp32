@@ -25,6 +25,7 @@ public:
     virtual bool HasWakeWord() const = 0;
     virtual bool IsWakeWordDetectionEnabled() const = 0;
     virtual bool IsVoiceProcessingEnabled() const = 0;
+    virtual int GetVoiceRms() const = 0;
     virtual bool IsAfeWakeWord() const = 0;
     virtual std::vector<std::string> GetWakeWords() const = 0;
     virtual size_t GetFeedSize() const = 0;

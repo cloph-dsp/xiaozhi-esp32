@@ -33,6 +33,9 @@ static constexpr bool    kFollowUpEnabled = true;         // reabre o mic após 
 // interrupção. Curto demais apanha ruído e a cauda do próprio TTS; 240 ms é uma
 // palavra curta.
 static constexpr int64_t kBargeInConfirmUs = 240 * 1000;
+// Piso de energia para o barge-in. Ruido de fundo fica abaixo disto; voz
+// normal (a 30-50 cm) fica bem acima. Afinar com a sonda "vad/rms".
+static constexpr int     kBargeInMinRms  = 600;
 
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
@@ -286,12 +289,24 @@ void Application::Run() {
             // interrompe: barge-in sem wake word.
             const int64_t now_us = esp_timer_get_time();
             if (GetDeviceState() == kDeviceStateSpeaking) {
-                if (audio_service_.IsVoiceDetected()) {
+                // O VAD do WebRTC marca ruido de fundo como fala. Exigir tambem
+                // energia acima do ruido: so voz conta para interromper.
+                const int rms = audio_service_.GetVoiceRms();
+                static int probe_div = 0;
+                if ((++probe_div % 20) == 0) {
+                    ESP_LOGI(TAG, "Sonda barge-in: vad=%d rms=%d",
+                             audio_service_.IsVoiceDetected(), rms);
+                }
+                if (audio_service_.IsVoiceDetected() && rms >= kBargeInMinRms) {
                     if (barge_in_candidate_us_ == 0) {
                         barge_in_candidate_us_ = now_us;
                     } else if (now_us - barge_in_candidate_us_ > kBargeInConfirmUs) {
                         barge_in_candidate_us_ = 0;
                         ESP_LOGI(TAG, "Barge-in: voz durante a resposta");
+                        // O handler do START_LISTENING (caminho do botão) põe
+                        // wake_word_turn_=false, e sem essa flag o turno nunca
+                        // fecha por silêncio — o mic ficava aberto para sempre.
+                        barge_in_pending_ = true;
                         StartListening();
                     }
                 } else {
@@ -972,8 +987,12 @@ void Application::HandleStartListeningEvent() {
     auto state = GetDeviceState();
 
     // Botão: turno manual, fecha ao largar — não pelo temporizador de silêncio.
-    wake_word_turn_ = false;
-    voice_seen_ = false;
+    // Barge-in: o utilizador já estava a falar quando interrompeu, logo conta
+    // como turno com voz e fecha 1,5 s depois de parar.
+    const bool barge = barge_in_pending_;
+    barge_in_pending_ = false;
+    wake_word_turn_ = barge;
+    voice_seen_ = barge;
     listen_opened_us_ = esp_timer_get_time();
     last_voice_us_ = listen_opened_us_;
 

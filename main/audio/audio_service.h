@@ -124,6 +124,7 @@ public:
     const std::string& GetLastWakeWord() const;
     std::vector<std::string> GetWakeWords() const;
     bool IsVoiceDetected() const { return voice_detected_; }
+    int GetVoiceRms() const { return audio_engine_ ? audio_engine_->GetVoiceRms() : 0; }
     bool IsIdle();
     bool IsPlaybackIdle();
     bool IsWakeWordRunning() const {

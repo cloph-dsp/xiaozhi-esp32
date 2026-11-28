@@ -35,6 +35,7 @@ public:
     bool HasWakeWord() const override;
     bool IsWakeWordDetectionEnabled() const override;
     bool IsVoiceProcessingEnabled() const override;
+    int GetVoiceRms() const override { return voice_rms_.load(); }
     bool IsAfeWakeWord() const override { return HasWakeWord(); }
     std::vector<std::string> GetWakeWords() const override;
     size_t GetFeedSize() const override;
@@ -100,6 +101,7 @@ private:
     std::deque<std::vector<uint8_t>> wake_word_opus_;
     std::mutex wake_word_mutex_;
     std::condition_variable wake_word_cv_;
+    std::atomic<int> voice_rms_{0};      // RMS do sinal pos-AEC
 
     void ProcessingTask();
     void UpdateActiveState();

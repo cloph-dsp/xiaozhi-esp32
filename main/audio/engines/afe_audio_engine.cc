@@ -1,6 +1,7 @@
 #include "afe_audio_engine.h"
 
 #include <cassert>
+#include <cmath>
 #include <cstring>
 #include <string_view>
 #include <vector>
@@ -487,6 +488,17 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
 }
 
 void AfeAudioEngine::HandleVoiceResult(const afe_fetch_result_t* result) {
+    // Nivel do sinal pos-AEC. O VAD do WebRTC classifica ruido como fala com
+    // alguma frequencia; o RMS e o que distingue voz de ruido de fundo.
+    if (result->data != nullptr && result->data_size > 0) {
+        const int16_t* pcm = result->data;
+        const size_t n = result->data_size / sizeof(int16_t);
+        int64_t acc = 0;
+        for (size_t i = 0; i < n; ++i) {
+            acc += static_cast<int32_t>(pcm[i]) * pcm[i];
+        }
+        voice_rms_.store(static_cast<int>(sqrtf(static_cast<float>(acc) / n)));
+    }
     if (output_reset_pending_.exchange(false)) {
         output_buffer_.clear();
     }
