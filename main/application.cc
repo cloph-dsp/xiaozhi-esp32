@@ -1487,6 +1487,10 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
 void Application::ToggleDormant() {
     dormant_ = !dormant_;
     audio_service_.EnableWakeWordDetection(!dormant_);
+    auto led = Board::GetInstance().GetLed();
+    if (led != nullptr) {
+        led->SetOn(!dormant_);
+    }
     ESP_LOGI(TAG, "Modo dormir %s", dormant_ ? "LIGADO — wake word desligada"
                                              : "DESLIGADO — wake word armada");
 }

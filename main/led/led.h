@@ -6,6 +6,8 @@ public:
     virtual ~Led() = default;
     // Set the led state based on the device state
     virtual void OnStateChanged() = 0;
+    // Liga/desliga fora de uma transição de estado (ex.: modo dormir).
+    virtual void SetOn(bool on) {}
 };
 
 

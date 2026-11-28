@@ -22,6 +22,7 @@ public:
     void TurnOn();
     void TurnOff();
     void SetColor(uint8_t r, uint8_t g, uint8_t b);
+    void SetOn(bool on) override { if (on) TurnOn(); else TurnOff(); }
 
 private:
     std::mutex mutex_;

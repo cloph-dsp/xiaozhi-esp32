@@ -179,6 +179,21 @@ void McpServer::AddCommonTools() {
                 return true;
             });
 
+    AddTool("self.set_dormant",
+            "Puts the device to sleep or wakes it up. In dormant mode the device stops "
+            "reacting to its wake word and turns its LED off; the physical button still "
+            "works. Call with dormant=true when the user asks it to sleep, stop listening "
+            "or stop answering, and dormant=false to wake it up.",
+            PropertyList({Property("dormant", kPropertyTypeBoolean)}),
+            [](const PropertyList& properties) -> ReturnValue {
+                auto& app = Application::GetInstance();
+                bool want = properties["dormant"].value<bool>();
+                if (app.IsDormant() != want) {
+                    app.ToggleDormant();
+                }
+                return true;
+            });
+
     auto backlight = board.GetBacklight();
     if (backlight) {
         AddTool("self.screen.set_brightness", "Set the brightness of the screen.",

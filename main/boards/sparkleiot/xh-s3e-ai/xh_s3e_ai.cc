@@ -170,15 +170,8 @@ private:
         // Long-press no Vol+: modo dormir (o oposto da wake word). O LED apaga
         // para se ver que deixou de ouvir; o push-to-talk no BOOT continua a
         // funcionar, para se poder falar de propósito sem sair do modo.
-        volume_up_button_.OnLongPress([this]() {
-            auto& app = Application::GetInstance();
-            app.ToggleDormant();
-            auto led = static_cast<SingleLed*>(GetLed());
-            if (app.IsDormant()) {
-                led->TurnOff();
-            } else {
-                led->TurnOn();
-            }
+        volume_up_button_.OnLongPress([]() {
+            Application::GetInstance().ToggleDormant();
         });
 
         volume_down_button_.OnClick([this]() {
