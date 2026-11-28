@@ -28,7 +28,7 @@ static constexpr int64_t kWakeTailGuardUs = 450 * 1000;   // cauda da palavra a 
 static constexpr int64_t kSilenceStopUs   = 1500 * 1000;  // silêncio que fecha o turno
 static constexpr int64_t kNoVoiceIdleUs   = 60000 * 1000; // rede de segurança: turno sem voz nenhuma
 static constexpr int64_t kPostTtsGuardUs  = 500 * 1000;   // cauda do TTS a descartar
-static constexpr bool    kFollowUpEnabled = true;         // reabre o mic após a resposta
+static constexpr bool    kFollowUpEnabled = false;        // reabre o mic após a resposta
 
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
@@ -1164,15 +1164,20 @@ void Application::HandleStateChangedEvent() {
 
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);
-                // Only AFE wake word can be detected in speaking mode
-                audio_service_.EnableWakeWordDetection(!dormant_ && audio_service_.IsAfeWakeWord());
+                // Sem AEC (codec simplex, INMP441 sem referência de playback) o
+                // mic ouve o altifalante. Com o WakeNet armado a falar, a própria
+                // resposta dispara a wake word, o device interrompe-se a meio e
+                // entra em ciclo. Barge-in só é seguro com AEC.
+                audio_service_.EnableWakeWordDetection(false);
             }
             audio_service_.ResetDecoder();
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
             audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(!dormant_ && audio_service_.IsAfeWakeWord());
+            // Idem: a notificação também sai pelo altifalante e voltava a
+            // disparar a wake word.
+            audio_service_.EnableWakeWordDetection(false);
             break;
         case kDeviceStateWifiConfiguring:
             audio_service_.EnableVoiceProcessing(false);
