@@ -35,13 +35,16 @@ static constexpr bool    kFollowUpEnabled = true;         // reabre o mic após 
 // Barge-in: quanto tempo a voz tem de persistir sobre a resposta para contar como
 // interrupção. Curto demais apanha ruído e a cauda do próprio TTS; 240 ms é uma
 // palavra curta.
-static constexpr int64_t kBargeInConfirmUs = 240 * 1000;
+static constexpr int64_t kBargeInConfirmUs = 450 * 1000;
 // Piso de energia para o barge-in. Ruido de fundo fica abaixo disto; voz
 // normal (a 30-50 cm) fica bem acima. Afinar com a sonda "vad/rms".
-static constexpr int     kMinVoiceRms     = 900;   // voz de perto, pos-AEC
+static constexpr int     kMinVoiceRms     = 1200;  // voz de perto, pos-AEC
 // Acima disto a sala tem uma fonte continua (TV, video, musica): o barge-in
 // livre cala-se e fica so a wake word. Voz humana nao sustenta este nivel.
-static constexpr int     kQuietRoomRms    = 500;
+static constexpr int     kQuietRoomRms    = 320;
+// O AEC leva alguns centimos de segundo a convergir depois de o TTS arrancar;
+// nesse instante o residuo parece voz e dispara um barge-in que ninguem pediu.
+static constexpr int64_t kBargeInGraceUs   = 700 * 1000;
 
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
@@ -311,11 +314,20 @@ void Application::Run() {
                     noise_floor_ += (rms - noise_floor_) / 256;
                 }
             }
+            // Marcar a voz a cada frame (~60 ms) e nao so no tick de 1 s: assim um
+            // estalido curto nao estica o turno, e a voz real mantem-no aberto
+            // com precisao suficiente para fechar 1,5 s depois de parar.
+            if (wake_word_turn_ && GetDeviceState() == kDeviceStateListening &&
+                vad && rms > noise_floor_ * 3 / 2) {
+                voice_seen_ = true;
+                last_voice_us_ = now_us;
+            }
             if (GetDeviceState() == kDeviceStateSpeaking) {
                 // Sala ruidosa: barge-in livre desligado, so a wake word.
                 const bool quiet_room = noise_floor_ < kQuietRoomRms;
                 const bool loud_enough = rms >= kMinVoiceRms && rms > noise_floor_ * 3;
-                if (vad && quiet_room && loud_enough) {
+                const bool settled = now_us - speaking_since_us_ > kBargeInGraceUs;
+                if (vad && quiet_room && loud_enough && settled) {
                     if (barge_in_candidate_us_ == 0) {
                         barge_in_candidate_us_ = now_us;
                     } else if (now_us - barge_in_candidate_us_ > kBargeInConfirmUs) {
@@ -1240,6 +1252,7 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateSpeaking:
             display->SetStatus(Lang::Strings::SPEAKING);
+            speaking_since_us_ = esp_timer_get_time();
 
             if (listening_mode_ != kListeningModeRealtime) {
                 // Barge-in: manter o AFE a correr a falar, para o VAD (e o AEC)
