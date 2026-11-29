@@ -169,6 +169,10 @@ private:
     int64_t discard_audio_until_us_ = 0;  // cauda da wake word / do TTS a ignorar
     int64_t barge_in_candidate_us_ = 0;   // voz detectada a falar (0 = sem candidato)
     bool barge_in_pending_ = false;       // turno aberto por barge-in (fecha por silêncio)
+    // Pré-roll do barge-in: os ~480 ms que confirmam a interrupção eram deitados
+    // fora, e a primeira palavra saía cortada. Guardados enquanto se fala.
+    std::deque<std::unique_ptr<AudioStreamPacket>> preroll_;
+    bool preroll_on_ = false;             // o turno abriu por barge-in: mandar o pré-roll
     int64_t speaking_since_us_ = 0;       // inicio do TTS actual (graça do AEC)
     int noise_floor_ = 0;                 // EMA do ruido da sala (pos-AEC)
     bool dormant_ = false;   // modo dormir: wake word desligada, LED apagado

@@ -36,6 +36,8 @@ static constexpr bool    kFollowUpEnabled = true;         // reabre o mic após 
 // interrupção. Curto demais apanha ruído e a cauda do próprio TTS; 240 ms é uma
 // palavra curta.
 static constexpr int64_t kBargeInConfirmUs = 450 * 1000;
+// Quantos pacotes de 60 ms se guardam enquanto se fala (pré-roll do barge-in).
+static constexpr size_t kPrerollPackets = 8;
 // Piso de energia para o barge-in. Ruido de fundo fica abaixo disto; voz
 // normal (a 30-50 cm) fica bem acima. Afinar com a sonda "vad/rms".
 static constexpr int     kMinVoiceRms     = 1200;  // voz de perto, pos-AEC
@@ -351,7 +353,25 @@ void Application::Run() {
                                  esp_timer_get_time() < discard_audio_until_us_;
             while (auto packet = audio_service_.PopPacketFromSendQueue()) {
                 if (discard) {
+                    // Barge-in: guardar a voz dos ~480 ms que confirmam a
+                    // interrupção (eram deitados fora e cortavam a 1.ª palavra).
+                    if (GetDeviceState() == kDeviceStateSpeaking) {
+                        preroll_.push_back(std::move(packet));
+                        if (preroll_.size() > kPrerollPackets) {
+                            preroll_.pop_front();
+                        }
+                    }
                     continue;
+                }
+                if (preroll_on_ && !preroll_.empty()) {
+                    // Turno aberto por barge-in: o que já foi dito vai à frente.
+                    for (auto& p : preroll_) {
+                        if (protocol_) {
+                            protocol_->SendAudio(std::move(p));
+                        }
+                    }
+                    preroll_.clear();
+                    preroll_on_ = false;
                 }
                 if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
                     // Drop the remaining packets. Leaving them in the queue would
@@ -1037,6 +1057,12 @@ void Application::HandleStartListeningEvent() {
     // como turno com voz e fecha 1,5 s depois de parar.
     const bool barge = barge_in_pending_;
     barge_in_pending_ = false;
+    // Pré-roll: se o turno abriu por barge-in, os últimos ~480 ms de voz (que
+    // confirmaram a interrupção) vão à frente do áudio em tempo real.
+    preroll_on_ = barge;
+    if (!barge) {
+        preroll_.clear();
+    }
     wake_word_turn_ = barge;
     voice_seen_ = barge;
     listen_opened_us_ = esp_timer_get_time();
