@@ -22,6 +22,9 @@ public:
     void TurnOn();
     void TurnOff();
     void SetColor(uint8_t r, uint8_t g, uint8_t b);
+    // Cor fixa ou a "respirar" (brilho a subir e descer). Usado para dar a cada
+    // estado uma cor própria sem bloquear: âmbar a pensar, azul a ouvir.
+    void SetPattern(uint8_t r, uint8_t g, uint8_t b, bool breathe, int period_ms = 2400);
     void SetOn(bool on) override { if (on) TurnOn(); else TurnOff(); }
 
 private:
@@ -32,6 +35,12 @@ private:
     int blink_counter_ = 0;
     int blink_interval_ms_ = 0;
     esp_timer_handle_t blink_timer_ = nullptr;
+    esp_timer_handle_t breath_timer_ = nullptr;
+    bool breathing_ = false;
+    int breath_period_ms_ = 2400;
+    int64_t breath_start_us_ = 0;
+
+    void OnBreathTimer();
 
     void StartBlinkTask(int times, int interval_ms);
     void OnBlinkTimer();

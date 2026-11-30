@@ -71,6 +71,8 @@ public:
 
     DeviceState GetDeviceState() const { return state_machine_.GetState(); }
     bool IsVoiceDetected() const { return audio_service_.IsVoiceDetected(); }
+    // Mic fechado, à espera da resposta do servidor (LED âmbar).
+    bool IsThinking() const { return thinking_; }
     
     /**
      * Request state transition
@@ -169,6 +171,10 @@ private:
     int64_t discard_audio_until_us_ = 0;  // cauda da wake word / do TTS a ignorar
     int64_t barge_in_candidate_us_ = 0;   // voz detectada a falar (0 = sem candidato)
     bool barge_in_pending_ = false;       // turno aberto por barge-in (fecha por silêncio)
+    // Mic fechado à espera da resposta: o LED mostra âmbar. Não é um estado da
+    // máquina (fica em Idle), por isso é uma flag.
+    bool thinking_ = false;
+    int64_t thinking_since_us_ = 0;
     // Pré-roll do barge-in: os ~480 ms que confirmam a interrupção eram deitados
     // fora, e a primeira palavra saía cortada. Guardados enquanto se fala.
     std::deque<std::unique_ptr<AudioStreamPacket>> preroll_;

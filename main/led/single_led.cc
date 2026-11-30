@@ -1,6 +1,7 @@
 #include "single_led.h"
 #include "application.h"
 #include <esp_log.h> 
+#include <cmath>
 
 #define TAG "SingleLed"
 
@@ -40,11 +41,26 @@ SingleLed::SingleLed(gpio_num_t gpio) {
         .skip_unhandled_events = false,
     };
     ESP_ERROR_CHECK(esp_timer_create(&blink_timer_args, &blink_timer_));
+
+    esp_timer_create_args_t breath_args = {
+        .callback = [](void *arg) {
+            auto led = static_cast<SingleLed*>(arg);
+            led->OnBreathTimer();
+        },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "breath_timer",
+        .skip_unhandled_events = true,
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&breath_args, &breath_timer_));
 }
 
 SingleLed::~SingleLed() {
     if (blink_timer_ != nullptr) {
         esp_timer_stop(blink_timer_);
+    }
+    if (breath_timer_ != nullptr) {
+        esp_timer_stop(breath_timer_);
     }
     if (led_strip_ != nullptr) {
         led_strip_del(led_strip_);
@@ -58,13 +74,54 @@ void SingleLed::SetColor(uint8_t r, uint8_t g, uint8_t b) {
     b_ = b;
 }
 
+// Cor fixa ou a respirar. Os timers são parados FORA do mutex: o callback
+// também o tranca e esp_timer_stop espera pelo callback — parar dentro do lock
+// dá deadlock.
+void SingleLed::SetPattern(uint8_t r, uint8_t g, uint8_t b, bool breathe, int period_ms) {
+    if (led_strip_ == nullptr) {
+        return;
+    }
+    esp_timer_stop(breath_timer_);
+    esp_timer_stop(blink_timer_);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        r_ = r;
+        g_ = g;
+        b_ = b;
+        breathing_ = breathe;
+        breath_period_ms_ = period_ms > 200 ? period_ms : 200;
+        if (!breathe) {
+            led_strip_set_pixel(led_strip_, 0, r_, g_, b_);
+            led_strip_refresh(led_strip_);
+        }
+    }
+    if (breathe) {
+        breath_start_us_ = esp_timer_get_time();
+        esp_timer_start_periodic(breath_timer_, 40 * 1000);  // 25 fps
+    }
+}
+
+void SingleLed::OnBreathTimer() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!breathing_ || led_strip_ == nullptr) {
+        return;
+    }
+    const float t = (esp_timer_get_time() - breath_start_us_) / 1000000.0f;
+    const float periodo = breath_period_ms_ / 1000.0f;
+    // 0.18..1.0: nunca apaga por completo, senão pisca em vez de respirar.
+    const float k = 0.18f + 0.82f * (0.5f + 0.5f * sinf(6.2831853f * t / periodo));
+    led_strip_set_pixel(led_strip_, 0, (uint8_t)(r_ * k), (uint8_t)(g_ * k), (uint8_t)(b_ * k));
+    led_strip_refresh(led_strip_);
+}
+
 void SingleLed::TurnOn() {
     if (led_strip_ == nullptr) {
         return;
     }
-    
-    std::lock_guard<std::mutex> lock(mutex_);
     esp_timer_stop(blink_timer_);
+    esp_timer_stop(breath_timer_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    breathing_ = false;
     led_strip_set_pixel(led_strip_, 0, r_, g_, b_);
     led_strip_refresh(led_strip_);
 }
@@ -73,9 +130,10 @@ void SingleLed::TurnOff() {
     if (led_strip_ == nullptr) {
         return;
     }
-
-    std::lock_guard<std::mutex> lock(mutex_);
     esp_timer_stop(blink_timer_);
+    esp_timer_stop(breath_timer_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    breathing_ = false;
     led_strip_clear(led_strip_);
 }
 
@@ -133,7 +191,12 @@ void SingleLed::OnStateChanged() {
             StartContinuousBlink(500);
             break;
         case kDeviceStateIdle:
-            TurnOff();
+            if (app.IsThinking()) {
+                // Âmbar a respirar: ouviu, está a trabalhar, ainda não respondeu.
+                SetPattern(72, 26, 0, true, 1600);
+            } else {
+                TurnOff();
+            }
             break;
         case kDeviceStateConnecting:
             SetColor(0, 0, DEFAULT_BRIGHTNESS);
@@ -141,17 +204,17 @@ void SingleLed::OnStateChanged() {
             break;
         case kDeviceStateListening:
         case kDeviceStateAudioTesting:
+            // Azul a respirar enquanto ouve; mais vivo enquanto há voz.
             if (app.IsVoiceDetected()) {
-                SetColor(HIGH_BRIGHTNESS, 0, 0);
+                SetPattern(0, 0, 64, true, 1400);
             } else {
-                SetColor(LOW_BRIGHTNESS, 0, 0);
+                SetPattern(0, 0, 24, true, 2600);
             }
-            TurnOn();
             break;
         case kDeviceStateSpeaking:
         case kDeviceStateNotifying:
-            SetColor(0, DEFAULT_BRIGHTNESS, 0);
-            TurnOn();
+            // Verde fixo: está a falar.
+            SetPattern(0, 24, 0, false);
             break;
         case kDeviceStateUpgrading:
             SetColor(0, DEFAULT_BRIGHTNESS, 0);

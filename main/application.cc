@@ -410,6 +410,13 @@ void Application::Run() {
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
 
+            // Se a resposta nunca chegar (servidor calado), o âmbar não pode
+            // ficar a respirar para sempre.
+            if (thinking_ && esp_timer_get_time() - thinking_since_us_ > 25 * 1000 * 1000) {
+                thinking_ = false;
+                Board::GetInstance().GetLed()->OnStateChanged();
+            }
+
             // Turno de voz sem botão: fica aberto enquanto houver voz e fecha por
             // silêncio. O contador é alimentado pelo callback de VAD (por
             // transição, não por polling) e reforçado aqui, porque o tick é de 1 s.
@@ -1114,6 +1121,10 @@ void Application::HandleStopListeningEvent() {
         if (protocol_) {
             protocol_->SendStopListening();
         }
+        // Daqui até à resposta o device fica em Idle, mas está a trabalhar:
+        // marcar antes da transição para o LED apanhar o âmbar.
+        thinking_ = true;
+        thinking_since_us_ = esp_timer_get_time();
         SetDeviceState(kDeviceStateIdle);
     }
 }
@@ -1228,6 +1239,10 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
 void Application::HandleStateChangedEvent() {
     DeviceState new_state = state_machine_.GetState();
     clock_ticks_ = 0;
+    // A resposta chegou (Speaking) ou abriu-se um turno novo: já não está a pensar.
+    if (new_state == kDeviceStateSpeaking || new_state == kDeviceStateListening) {
+        thinking_ = false;
+    }
     // Any state change invalidates a pending deferred listening start;
     // the Listening case below re-arms it when needed.
     pending_listening_start_ = false;
